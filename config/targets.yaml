@@ -1,0 +1,14 @@
+targets:
+  - name: example
+    url: https://example.com
+    interval_seconds: 30
+  - name: httpbin-200
+    url: https://httpbin.org/status/200
+    interval_seconds: 15
+    regex: "httpbin"
+  - name: httpbin-500
+    url: https://httpbin.org/status/500
+    interval_seconds: 60
+  - name: invalid-dns
+    url: https://does-not-exist.invalid
+    interval_seconds: 30

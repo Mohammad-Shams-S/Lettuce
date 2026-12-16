@@ -1,0 +1,132 @@
+import asyncio
+import logging
+import signal
+
+import asyncpg
+from aiokafka import AIOKafkaConsumer
+from pydantic import ValidationError
+from aiokafka import AIOKafkaConsumer
+from aiokafka.structs import ConsumerRecord
+
+from lettuce.common.config import get_settings
+from lettuce.common.events import CheckEvent
+from lettuce.common.logging import configure_logging
+from lettuce.writer.store import CheckStore
+
+logger = logging.getLogger(__name__)
+
+MAX_BACKOFF_SECONDS = 30.0
+
+
+async def _next_message(
+    consumer: AIOKafkaConsumer, stop: asyncio.Event,
+) -> ConsumerRecord | None:
+    """Await the next Kafka message or the stop signal, whichever fires first.
+
+    Returns None if stop is set.
+    """
+    getter = asyncio.create_task(consumer.getone())
+    stopper = asyncio.create_task(stop.wait())
+    try:
+        done, pending = await asyncio.wait(
+            {getter, stopper}, return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        if stopper in done:
+            if getter in done:
+                getter.exception()
+            return None
+        return getter.result()
+    except asyncio.CancelledError:
+        getter.cancel()
+        stopper.cancel()
+        raise
+
+
+async def consume(
+    consumer: AIOKafkaConsumer,
+    store: CheckStore,
+    stop: asyncio.Event,
+) -> None:
+    while not stop.is_set():
+        msg = await _next_message(consumer, stop)
+        if msg is None:
+            break
+        try:
+            event = CheckEvent.from_bytes(msg.value)
+        except (ValidationError, ValueError, TypeError):
+            logger.exception(
+                "dropping malformed event at %s[%d]", msg.topic, msg.offset,
+            )
+            continue
+        backoff = 1.0
+        while True:
+            if stop.is_set():
+                return
+            try:
+                await store.store(event)
+                break
+            except asyncpg.PostgresError:
+                logger.exception(
+                    "DB write failed for event %s; retrying in %.1fs",
+                    event.event_id,
+                    backoff,
+                )
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+            except Exception:
+                logger.exception(
+                    "unexpected error storing event %s",
+                    event.event_id,
+                )
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+        try:
+            await consumer.commit()
+        except Exception:
+            logger.exception("commit failed; will rely on redelivery")
+
+
+async def main() -> None:
+    configure_logging()
+    settings = get_settings()
+    database_url = settings.require_database_url()
+    bootstrap_servers = settings.require_kafka_bootstrap_servers()
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            pass
+
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=5)
+    consumer = AIOKafkaConsumer(
+        settings.kafka_topic,
+        bootstrap_servers=bootstrap_servers,
+        group_id=settings.kafka_consumer_group,
+        enable_auto_commit=False,
+        auto_offset_reset="earliest",
+        client_id="lettuce-writer",
+    )
+    await consumer.start()
+    store = CheckStore(pool)
+
+    logger.info(
+        "writer started; topic=%s group=%s",
+        settings.kafka_topic,
+        settings.kafka_consumer_group,
+    )
+    try:
+        await consume(consumer, store, stop)
+    finally:
+        await consumer.stop()
+        await pool.close()
+        logger.info("writer stopped")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
