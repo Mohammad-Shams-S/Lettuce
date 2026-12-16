@@ -11,21 +11,15 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from lettuce.api.schemas import (
     CheckItem,
     CheckListResponse,
+    ChecksQuery,
     LatestCheck,
     ResponseTimeStats,
+    StatsQuery,
     TargetListResponse,
     TargetStats,
     TargetSummary,
 )
 from lettuce.common.config import get_settings
-
-
-def _to_utc(dt: datetime | None) -> datetime | None:
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
 
 
 def encode_cursor(checked_at: datetime, event_id: UUID) -> str:
@@ -60,14 +54,12 @@ PoolDep = Annotated[asyncpg.Pool, Depends(get_pool)]
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    pool = await asyncpg.create_pool(
+    pool = asyncpg.create_pool(
         settings.require_database_url(), min_size=1, max_size=5
     )
     app.state.pool = pool
-    try:
+    async with pool:
         yield
-    finally:
-        await pool.close()
 
 
 app = FastAPI(title="Lettuce", version="0.1.0", lifespan=lifespan)
@@ -99,7 +91,7 @@ async def list_targets(pool: PoolDep) -> TargetListResponse:
                 ORDER BY checked_at DESC
                 LIMIT 1
             ) c ON true
-            ORDER BY t.id
+            ORDER BY t.name
             """
         )
 
@@ -129,30 +121,22 @@ async def list_targets(pool: PoolDep) -> TargetListResponse:
 
 @app.get("/targets/{target_id}/checks", response_model=CheckListResponse)
 async def list_checks(
-    target_id: int,
+    target_id: UUID,
     pool: PoolDep,
-    from_time: datetime | None = Query(None, alias="from"),
-    to_time: datetime | None = Query(None, alias="to"),
-    limit: int = Query(100, ge=1, le=500),
-    cursor: str | None = Query(None),
+    query: Annotated[ChecksQuery, Query()],
 ) -> CheckListResponse:
-    from_time = _to_utc(from_time)
-    to_time = _to_utc(to_time)
-    if from_time and to_time and from_time >= to_time:
-        raise HTTPException(status_code=422, detail="'from' must be before 'to'")
-
     conditions = ["target_id = $1"]
     params: list[Any] = [target_id]
 
-    if from_time is not None:
-        params.append(from_time)
+    if query.from_time is not None:
+        params.append(query.from_time)
         conditions.append(f"checked_at >= ${len(params)}")
-    if to_time is not None:
-        params.append(to_time)
+    if query.to_time is not None:
+        params.append(query.to_time)
         conditions.append(f"checked_at < ${len(params)}")
-    if cursor is not None:
+    if query.cursor is not None:
         try:
-            c_time, c_event = decode_cursor(cursor)
+            c_time, c_event = decode_cursor(query.cursor)
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid cursor") from None
         params.append(c_time)
@@ -161,7 +145,7 @@ async def list_checks(
             f"(checked_at, event_id) < (${len(params) - 1}, ${len(params)})"
         )
 
-    params.append(limit + 1)
+    params.append(query.limit + 1)
     limit_param = len(params)
     sql = f"""
         SELECT event_id, checked_at, response_time_ms, status_code,
@@ -178,8 +162,8 @@ async def list_checks(
             raise HTTPException(status_code=404, detail="target not found")
         rows = await conn.fetch(sql, *params)
 
-    has_more = len(rows) > limit
-    rows = rows[:limit]
+    has_more = len(rows) > query.limit
+    rows = rows[: query.limit]
     items = [
         CheckItem(
             event_id=r["event_id"],
@@ -200,23 +184,17 @@ async def list_checks(
 
 @app.get("/targets/{target_id}/stats", response_model=TargetStats)
 async def get_stats(
-    target_id: int,
+    target_id: UUID,
     pool: PoolDep,
-    from_time: datetime | None = Query(None, alias="from"),
-    to_time: datetime | None = Query(None, alias="to"),
+    query: Annotated[StatsQuery, Query()],
 ) -> TargetStats:
-    from_time = _to_utc(from_time)
-    to_time = _to_utc(to_time)
-    if from_time and to_time and from_time >= to_time:
-        raise HTTPException(status_code=422, detail="'from' must be before 'to'")
-
     conditions = ["target_id = $1"]
     params: list[Any] = [target_id]
-    if from_time is not None:
-        params.append(from_time)
+    if query.from_time is not None:
+        params.append(query.from_time)
         conditions.append(f"checked_at >= ${len(params)}")
-    if to_time is not None:
-        params.append(to_time)
+    if query.to_time is not None:
+        params.append(query.to_time)
         conditions.append(f"checked_at < ${len(params)}")
 
     sql = f"""
@@ -251,8 +229,8 @@ async def get_stats(
 
     return TargetStats(
         target_id=target_id,
-        from_time=from_time,
-        to_time=to_time,
+        from_time=query.from_time,
+        to_time=query.to_time,
         total_checks=total,
         available_checks=available,
         availability_percent=availability_percent,

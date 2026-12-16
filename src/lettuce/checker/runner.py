@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timezone
+from random import uniform as random_uniform
 
 import httpx
 from aiokafka import AIOKafkaProducer
@@ -20,6 +21,7 @@ async def run_target(
     topic: str,
     timeout_seconds: float,
 ) -> None:
+    await asyncio.sleep(random_uniform(0, min(target.interval_seconds, 5)))
     while True:
         tick_started = time.perf_counter()
         checked_at = datetime.now(timezone.utc)

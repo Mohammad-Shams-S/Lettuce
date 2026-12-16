@@ -107,3 +107,14 @@ def test_load_targets_empty_file(tmp_path: Path):
     p = tmp_path / "targets.yaml"
     p.write_text("", encoding="utf-8")
     assert load_targets(p) == []
+
+    def test_id_defaults_to_deterministic_uuid5():
+        a = TargetConfig(url="https://example.com", interval_seconds=30)
+        b = TargetConfig(url="https://example.com", interval_seconds=60)
+        assert a.id == b.id
+        assert a.id != TargetConfig(url="https://other.example", interval_seconds=30).id
+
+    def test_explicit_id_is_kept():
+        explicit = UUID("4f8e6b1e-2c1a-4b8f-9a3d-7e6f5c4b3a21")
+        t = TargetConfig(url="https://example.com", interval_seconds=30, id=explicit)
+        assert t.id == explicit

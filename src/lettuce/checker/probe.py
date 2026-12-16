@@ -63,10 +63,11 @@ async def check_target(
     started = time.perf_counter()
     try:
         response = await client.get(target.url, timeout=timeout_seconds)
-    except (httpx.HTTPError, OSError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
         return CheckEvent(
             target_url=target.url,
             target_name=target.name,
+            target_id=target.id,
             checked_at=checked_at,
             failure_reason=classify_failure(exc),
             interval_seconds=target.interval_seconds,
@@ -82,6 +83,7 @@ async def check_target(
     return CheckEvent(
         target_url=target.url,
         target_name=target.name,
+        target_id=target.id,
         checked_at=checked_at,
         response_time_ms=elapsed_ms,
         status_code=response.status_code,

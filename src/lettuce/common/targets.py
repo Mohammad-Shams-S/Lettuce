@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5, UUID
 
 import yaml
 from pydantic import (
@@ -16,6 +17,7 @@ _HTTP_URL = TypeAdapter(HttpUrl)
 
 
 class TargetConfig(BaseModel):
+    id: UUID
     url: str
     name: str = ""
     interval_seconds: int = Field(ge=5, le=300)
@@ -23,12 +25,21 @@ class TargetConfig(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _default_name(cls, data: Any) -> Any:
-        # Runs BEFORE field validation. If the caller omitted name (or
-        # passed empty/None), default it to the URL.
-        if isinstance(data, dict) and not data.get("name"):
-            return {**data, "name": data.get("url") or ""}
-        return data
+    def _defaults(cls, data: Any) -> Any:
+        # Runs before field validation: derive id (deterministic uuid5 from URL)
+        # and name (URL) when not supplied explicitly.
+        if not isinstance(data, dict):
+            return data
+        d = dict(data)
+        url = d.get("url")
+        if isinstance(url, str):
+            url = url.strip()
+            d["url"] = url
+            if not d.get("id"):
+                d["id"] = uuid5(NAMESPACE_URL, url)
+            if not d.get("name"):
+                d["name"] = url
+        return d
 
     @field_validator("url")
     @classmethod

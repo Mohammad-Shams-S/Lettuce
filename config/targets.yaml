@@ -3,6 +3,7 @@ targets:
     url: https://example.com
     interval_seconds: 30
   - name: httpbin-200
+    id: 4f8e6b1e-2c1a-4b8f-9a3d-7e6f5c4b3a21
     url: https://httpbin.org/status/200
     interval_seconds: 15
     regex: "httpbin"

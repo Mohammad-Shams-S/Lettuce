@@ -28,6 +28,7 @@ class CheckEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     event_id: UUID = Field(default_factory=uuid7)
+    target_id: UUID
     target_url: str
     target_name: str
     checked_at: datetime

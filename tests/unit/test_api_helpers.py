@@ -3,7 +3,7 @@ from uuid import UUID
 
 import pytest
 
-from lettuce.api.app import _to_utc, decode_cursor, encode_cursor
+from lettuce.api.app import decode_cursor, encode_cursor
 
 
 def test_cursor_round_trip():
@@ -19,19 +19,3 @@ def test_cursor_round_trip():
 def test_decode_cursor_rejects_garbage():
     with pytest.raises(ValueError):
         decode_cursor("not-a-cursor")
-
-
-def test_to_utc_naive_becomes_utc():
-    got = _to_utc(datetime(2026, 12, 15, 12, 0))
-    assert got.tzinfo is timezone.utc
-    assert got.hour == 12
-
-
-def test_to_utc_converts_offset():
-    tz = timezone(timedelta(hours=2))
-    got = _to_utc(datetime(2026, 12, 15, 14, 0, tzinfo=tz))
-    assert got == datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
-
-
-def test_to_utc_passes_none():
-    assert _to_utc(None) is None

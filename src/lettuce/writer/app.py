@@ -68,6 +68,16 @@ async def consume(
             try:
                 await store.store(event)
                 break
+            except (
+                    asyncpg.InterfaceError,
+                    asyncpg.DataError,
+                    asyncpg.IntegrityConstraintViolationError,
+            ):
+                logger.exception(
+                    "non-retryable DB error for event %s; dropping",
+                    event.event_id
+                )
+                break
             except asyncpg.PostgresError:
                 logger.exception(
                     "DB write failed for event %s; retrying in %.1fs",
@@ -86,7 +96,7 @@ async def consume(
         try:
             await consumer.commit()
         except Exception:
-            logger.exception("commit failed; will rely on redelivery")
+            logger.exception("commit failed.")
 
 
 async def main() -> None:
