@@ -21,7 +21,8 @@ writer     = [
 api        = [
     "fastapi>=0.168,<0.169",
     "uvicorn[standard]>=0.57,<0.58",
-    "asyncpg>=0.32.0, <0.33"
+    "asyncpg>=0.32.0, <0.33",
+    "bcrypt>=5.0,<6",
 ]
 migrations = [
     "asyncpg>=0.32.0, <0.33",

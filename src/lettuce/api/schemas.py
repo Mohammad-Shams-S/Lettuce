@@ -96,3 +96,14 @@ class TargetStats(BaseModel):
     available_checks: int
     availability_percent: float | None
     response_time_ms: ResponseTimeStats
+
+class TokenResponse(BaseModel):
+    token: str
+    token_type: str = "bearer"
+    expires_at: datetime
+    username: str
+
+
+class MeResponse(BaseModel):
+    username: str
+    expires_at: datetime

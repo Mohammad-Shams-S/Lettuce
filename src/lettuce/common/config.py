@@ -13,6 +13,11 @@ class Settings(BaseSettings):
 
     database_url: str | None = None
 
+    api_seed_users: str | None = None
+
+    api_token_ttl_seconds: int = 3600
+    api_token_cache_max: int = 1024
+
     kafka_bootstrap_servers: str | None = None
     kafka_topic: str = "checks"
     kafka_consumer_group: str = "lettuce-writer"

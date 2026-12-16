@@ -1,13 +1,16 @@
 import base64
 import json
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Any
 from uuid import UUID
 
 import asyncpg
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query
 
+from lettuce.api.auth import seed_users, authenticate
+from lettuce.api.deps import PoolDep
 from lettuce.api.schemas import (
     CheckItem,
     CheckListResponse,
@@ -17,9 +20,12 @@ from lettuce.api.schemas import (
     StatsQuery,
     TargetListResponse,
     TargetStats,
-    TargetSummary,
+    TargetSummary, TokenResponse,
 )
+from lettuce.api.tokens import TokenCache, purge_expired_tokens
 from lettuce.common.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 def encode_cursor(checked_at: datetime, event_id: UUID) -> str:
@@ -43,22 +49,18 @@ def decode_cursor(cursor: str) -> tuple[datetime, UUID]:
     except Exception as exc:
         raise ValueError("invalid cursor") from exc
 
-
-async def get_pool(request: Request) -> asyncpg.Pool:
-    return request.app.state.pool
-
-
-PoolDep = Annotated[asyncpg.Pool, Depends(get_pool)]
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    pool = asyncpg.create_pool(
-        settings.require_database_url(), min_size=1, max_size=5
-    )
+    app.state.token_cache = TokenCache(settings.api_token_cache_max)
+    pool = asyncpg.create_pool(settings.require_database_url(), min_size=1, max_size=5)
     app.state.pool = pool
     async with pool:
+        async with pool.acquire() as conn:
+            await seed_users(conn, settings)
+            purged = await purge_expired_tokens(conn, datetime.now(timezone.utc))
+            if purged:
+                logger.info("purged %d expired tokens", purged)
         yield
 
 
@@ -73,8 +75,12 @@ async def healthz(pool: PoolDep) -> dict[str, str]:
         raise HTTPException(status_code=503, detail="database unavailable") from None
     return {"status": "ok"}
 
+@app.post("/auth/login", response_model=TokenResponse)
+async def login(payload: Annotated[dict, Depends(authenticate)]) -> TokenResponse:
+    return TokenResponse(**payload)
 
-@app.get("/targets", response_model=TargetListResponse)
+
+@app.get("/targets", response_model=TargetListResponse, dependencies=[Depends(authenticate)])
 async def list_targets(pool: PoolDep) -> TargetListResponse:
     async with pool.acquire() as conn:
         rows = await conn.fetch(
@@ -119,7 +125,7 @@ async def list_targets(pool: PoolDep) -> TargetListResponse:
     return TargetListResponse(items=items)
 
 
-@app.get("/targets/{target_id}/checks", response_model=CheckListResponse)
+@app.get("/targets/{target_id}/checks", response_model=CheckListResponse, dependencies=[Depends(authenticate)])
 async def list_checks(
     target_id: UUID,
     pool: PoolDep,
@@ -182,7 +188,7 @@ async def list_checks(
     return CheckListResponse(items=items, next_cursor=next_cursor)
 
 
-@app.get("/targets/{target_id}/stats", response_model=TargetStats)
+@app.get("/targets/{target_id}/stats", response_model=TargetStats, dependencies=[Depends(authenticate)])
 async def get_stats(
     target_id: UUID,
     pool: PoolDep,
