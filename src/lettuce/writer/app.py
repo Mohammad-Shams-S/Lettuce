@@ -1,12 +1,12 @@
 import asyncio
+import contextlib
 import logging
 import signal
 
 import asyncpg
 from aiokafka import AIOKafkaConsumer
-from pydantic import ValidationError
-from aiokafka import AIOKafkaConsumer
 from aiokafka.structs import ConsumerRecord
+from pydantic import ValidationError
 
 from lettuce.common.config import get_settings
 from lettuce.common.events import CheckEvent
@@ -19,7 +19,8 @@ MAX_BACKOFF_SECONDS = 30.0
 
 
 async def _next_message(
-    consumer: AIOKafkaConsumer, stop: asyncio.Event,
+    consumer: AIOKafkaConsumer,
+    stop: asyncio.Event,
 ) -> ConsumerRecord | None:
     """Await the next Kafka message or the stop signal, whichever fires first.
 
@@ -29,7 +30,8 @@ async def _next_message(
     stopper = asyncio.create_task(stop.wait())
     try:
         done, pending = await asyncio.wait(
-            {getter, stopper}, return_when=asyncio.FIRST_COMPLETED,
+            {getter, stopper},
+            return_when=asyncio.FIRST_COMPLETED,
         )
         for task in pending:
             task.cancel()
@@ -54,12 +56,19 @@ async def consume(
         msg = await _next_message(consumer, stop)
         if msg is None:
             break
+
+        if msg.value is None:
+            logger.warning("skipping tombstone record at %s[%d]", msg.topic, msg.offset)
+            try:
+                await consumer.commit()
+            except Exception:
+                logger.exception("commit failed; will rely on redelivery")
+            continue
+
         try:
-            event = CheckEvent.from_bytes(msg.value)
+            event = CheckEvent.from_bytes(msg.value)  # msg.value narrowed to bytes
         except (ValidationError, ValueError, TypeError):
-            logger.exception(
-                "dropping malformed event at %s[%d]", msg.topic, msg.offset,
-            )
+            logger.exception("dropping malformed event at %s[%d]", msg.topic, msg.offset)
             continue
         backoff = 1.0
         while True:
@@ -69,14 +78,11 @@ async def consume(
                 await store.store(event)
                 break
             except (
-                    asyncpg.InterfaceError,
-                    asyncpg.DataError,
-                    asyncpg.IntegrityConstraintViolationError,
+                asyncpg.InterfaceError,
+                asyncpg.DataError,
+                asyncpg.IntegrityConstraintViolationError,
             ):
-                logger.exception(
-                    "non-retryable DB error for event %s; dropping",
-                    event.event_id
-                )
+                logger.exception("non-retryable DB error for event %s; dropping", event.event_id)
                 break
             except asyncpg.PostgresError:
                 logger.exception(
@@ -108,34 +114,28 @@ async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
+        with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop.set)
-        except NotImplementedError:
-            pass
 
-    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=5)
-    consumer = AIOKafkaConsumer(
-        settings.kafka_topic,
-        bootstrap_servers=bootstrap_servers,
-        group_id=settings.kafka_consumer_group,
-        enable_auto_commit=False,
-        auto_offset_reset="earliest",
-        client_id="lettuce-writer",
-    )
-    await consumer.start()
-    store = CheckStore(pool)
-
-    logger.info(
-        "writer started; topic=%s group=%s",
-        settings.kafka_topic,
-        settings.kafka_consumer_group,
-    )
-    try:
-        await consume(consumer, store, stop)
-    finally:
-        await consumer.stop()
-        await pool.close()
-        logger.info("writer stopped")
+    pool = asyncpg.create_pool(database_url, min_size=1, max_size=5)
+    async with pool:
+        consumer = AIOKafkaConsumer(
+            settings.kafka_topic,
+            bootstrap_servers=bootstrap_servers,
+            group_id=settings.kafka_consumer_group,
+            enable_auto_commit=False,
+            auto_offset_reset="earliest",
+            client_id="lettuce-writer",
+        )
+        async with consumer:
+            store = CheckStore(pool)
+            logger.info(
+                "writer started; topic=%s group=%s",
+                settings.kafka_topic,
+                settings.kafka_consumer_group,
+            )
+            await consume(consumer, store, stop)
+    logger.info("writer stopped")
 
 
 if __name__ == "__main__":

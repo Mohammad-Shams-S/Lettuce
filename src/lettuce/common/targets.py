@@ -1,33 +1,39 @@
 import re
 from pathlib import Path
 from typing import Any
-from uuid import NAMESPACE_URL, uuid5, UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import yaml
 from pydantic import (
     BaseModel,
     Field,
+    HttpUrl,
+    TypeAdapter,
+    ValidationError,
     field_validator,
     model_validator,
-    HttpUrl,
-    TypeAdapter, ValidationError,
 )
 
 _HTTP_URL = TypeAdapter(HttpUrl)
 
 
-class TargetConfig(BaseModel):
+class TargetBase(BaseModel):
     id: UUID
+    name: str
     url: str
+    interval_seconds: int
+    regex: str | None = None
+    expected_status: int | None = None
+
+
+class TargetConfig(TargetBase):
     name: str = ""
     interval_seconds: int = Field(ge=5, le=300)
-    regex: str | None = None
+    expected_status: int | None = Field(None, ge=100, le=599)
 
     @model_validator(mode="before")
     @classmethod
     def _defaults(cls, data: Any) -> Any:
-        # Runs before field validation: derive id (deterministic uuid5 from URL)
-        # and name (URL) when not supplied explicitly.
         if not isinstance(data, dict):
             return data
         d = dict(data)
@@ -44,13 +50,10 @@ class TargetConfig(BaseModel):
     @field_validator("url")
     @classmethod
     def _validate_url(cls, v: str) -> str:
-        v = v.strip()
         try:
             _HTTP_URL.validate_python(v)
         except ValidationError as exc:
-            raise ValueError(
-                f"url must be a valid absolute http(s) URL, got {v!r}",
-            ) from exc
+            raise ValueError(f"url must be a valid absolute http(s) URL, got {v!r}") from exc
         return v
 
     @field_validator("regex")
@@ -80,18 +83,21 @@ class TargetsFile(BaseModel):
     def _unique(cls, v: list[TargetConfig]) -> list[TargetConfig]:
         urls: set[str] = set()
         names: set[str] = set()
+        ids: set[UUID] = set()
         for t in v:
             if t.url in urls:
                 raise ValueError(f"duplicate target url: {t.url}")
             if t.name in names:
                 raise ValueError(f"duplicate target name: {t.name}")
+            if t.id in ids:
+                raise ValueError(f"duplicate target id: {t.id}")
             urls.add(t.url)
             names.add(t.name)
+            ids.add(t.id)
         return v
 
 
 def load_targets(path: str | Path) -> list[TargetConfig]:
-    """Load and validate the targets YAML file."""
     p = Path(path)
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     return TargetsFile.model_validate(raw).targets

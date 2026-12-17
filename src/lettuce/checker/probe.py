@@ -1,14 +1,17 @@
+import logging
 import re
 import socket
 import ssl
 import time
+from collections.abc import Iterator
 from datetime import datetime
-from typing import Iterator
 
 import httpx
 
 from lettuce.common.events import CheckEvent, FailureReason
 from lettuce.common.targets import TargetConfig
+
+logger = logging.getLogger(__name__)
 
 
 def _iter_causes(exc: BaseException) -> Iterator[BaseException]:
@@ -70,6 +73,7 @@ async def check_target(
             target_id=target.id,
             checked_at=checked_at,
             failure_reason=classify_failure(exc),
+            expected_status=target.expected_status,
             interval_seconds=target.interval_seconds,
             regex=target.regex,
         )
@@ -88,6 +92,7 @@ async def check_target(
         response_time_ms=elapsed_ms,
         status_code=response.status_code,
         regex_matched=regex_matched,
+        expected_status=target.expected_status,
         interval_seconds=target.interval_seconds,
         regex=target.regex,
     )

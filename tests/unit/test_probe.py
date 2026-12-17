@@ -1,5 +1,5 @@
 import ssl
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 
@@ -7,16 +7,14 @@ from lettuce.checker.probe import check_target, classify_failure
 from lettuce.common.events import CheckEvent, FailureReason
 from lettuce.common.targets import TargetConfig
 
-CHECKED_AT = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+CHECKED_AT = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
 
 
 async def _run(handler, target: TargetConfig) -> CheckEvent:
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler), follow_redirects=True
     ) as client:
-        return await check_target(
-            client, target, timeout_seconds=5, checked_at=CHECKED_AT
-        )
+        return await check_target(client, target, timeout_seconds=5, checked_at=CHECKED_AT)
 
 
 async def test_successful_check(make_target):
@@ -114,7 +112,10 @@ def test_text_fallback_dns():
 
 
 def test_text_fallback_refused():
-    assert classify_failure(httpx.ConnectError("Connection refused")) is FailureReason.CONNECTION_REFUSED
+    assert (
+        classify_failure(httpx.ConnectError("Connection refused"))
+        is FailureReason.CONNECTION_REFUSED
+    )
 
 
 def test_cause_chain_beats_text():

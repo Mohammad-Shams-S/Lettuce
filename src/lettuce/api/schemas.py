@@ -1,20 +1,33 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Generic, Literal, TypeVar
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
-from lettuce.common.events import FailureReason
+from lettuce.api.tokens import TokenInfo
+from lettuce.common.events import CheckResult
+from lettuce.common.targets import TargetBase
+
+T = TypeVar("T")
 
 
 def _ensure_utc(v: datetime | None) -> datetime | None:
     if v is None:
         return None
     if v.tzinfo is None:
-        return v.replace(tzinfo=timezone.utc)
-    return v.astimezone(timezone.utc)
+        return v.replace(tzinfo=UTC)
+    return v.astimezone(UTC)
 
 
-# ---------- request/query models ----------
+# ---------- query models ----------
+
 
 class TimeRangeQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -43,41 +56,51 @@ class StatsQuery(TimeRangeQuery):
     pass
 
 
-# ---------- response models ----------
-
-class LatestCheck(BaseModel):
-    checked_at: datetime
-    response_time_ms: int | None
-    status_code: int | None
-    regex_matched: bool | None
-    failure_reason: FailureReason | None
+class FeedQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    heartbeat_seconds: int | None = Field(None, ge=5, le=60)
+    mode: Literal["changes", "all"] = "changes"
 
 
-class TargetSummary(BaseModel):
-    id: UUID
-    name: str
-    url: str
-    interval_seconds: int
-    regex: str | None
-    latest: LatestCheck | None
+# ---------- check representations (inherit CheckResult) ----------
 
 
-class TargetListResponse(BaseModel):
-    items: list[TargetSummary]
+class LatestCheck(CheckResult):
+    @computed_field
+    @property
+    def ok(self) -> bool:
+        return self.is_ok()
 
 
-class CheckItem(BaseModel):
+class CheckItem(CheckResult):
     event_id: UUID
-    checked_at: datetime
-    response_time_ms: int | None
-    status_code: int | None
-    regex_matched: bool | None
-    failure_reason: FailureReason | None
+
+    @computed_field
+    @property
+    def ok(self) -> bool:
+        return self.is_ok()
 
 
-class CheckListResponse(BaseModel):
-    items: list[CheckItem]
-    next_cursor: str | None
+# ---------- targets / list envelopes ----------
+
+
+class TargetSummary(TargetBase):
+    latest: LatestCheck | None = None
+
+
+class ListResponse(BaseModel, Generic[T]):
+    items: list[T]
+
+
+class TargetListResponse(ListResponse[TargetSummary]):
+    pass
+
+
+class CheckListResponse(ListResponse[CheckItem]):
+    next_cursor: str | None = None
+
+
+# ---------- stats ----------
 
 
 class ResponseTimeStats(BaseModel):
@@ -97,13 +120,26 @@ class TargetStats(BaseModel):
     availability_percent: float | None
     response_time_ms: ResponseTimeStats
 
-class TokenResponse(BaseModel):
+
+# ---------- auth ----------
+
+
+class TokenResponse(TokenInfo):
     token: str
     token_type: str = "bearer"
-    expires_at: datetime
-    username: str
 
 
-class MeResponse(BaseModel):
+class MeResponse(TokenInfo):
+    pass
+
+
+class AccountResponse(BaseModel):
+    id: UUID
     username: str
-    expires_at: datetime
+    ephemeral: bool
+    disabled: bool
+    created_at: datetime
+
+
+class TargetFeedEvent(LatestCheck):
+    target_id: UUID

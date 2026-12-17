@@ -7,8 +7,10 @@ targets:
     url: https://httpbin.org/status/200
     interval_seconds: 15
     regex: "httpbin"
+    expected_status: 200
   - name: httpbin-500
     url: https://httpbin.org/status/500
+    expected_status: 500
     interval_seconds: 60
   - name: invalid-dns
     url: https://does-not-exist.invalid

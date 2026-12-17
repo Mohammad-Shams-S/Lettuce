@@ -1,3 +1,4 @@
+from datetime import UTC
 from typing import Annotated
 
 import asyncpg
@@ -21,7 +22,8 @@ async def get_current_token(
     pool: PoolDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> TokenInfo:
-    from datetime import datetime, timezone
+    from datetime import datetime
+
     from fastapi import HTTPException, status
 
     if credentials is None or not credentials.credentials:
@@ -31,7 +33,7 @@ async def get_current_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cache: TokenCache = request.app.state.token_cache
     token_hash = hash_token(credentials.credentials)
 

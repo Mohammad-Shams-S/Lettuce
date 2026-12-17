@@ -34,14 +34,16 @@ dev = [
     "pytest-asyncio>=2.0.0a1, <3.0",
     "ruff>=0.17,<0.18",
     "pyrefly>=0.60.0",
-    "testcontainers>=4.8,<5",
+    "testcontainers[postgres,kafka]>=4.8,<5",   # ← extras, not bare testcontainers
     "pyyaml>=6.0,<7",
     "types-pyyaml>=6.0",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = ["integration: tests that start Docker containers"]
 
 [build-system]
 requires = ["hatchling"]
@@ -52,3 +54,12 @@ packages = ["src/lettuce"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/lettuce/migrations/sql" = "lettuce/migrations/sql"
+
+[tool.pyrefly]
+project-includes = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

@@ -18,15 +18,17 @@ class Settings(BaseSettings):
     api_token_ttl_seconds: int = 3600
     api_token_cache_max: int = 1024
 
+    api_feed_poll_seconds: float = 2.0
+
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+
     kafka_bootstrap_servers: str | None = None
     kafka_topic: str = "checks"
     kafka_consumer_group: str = "lettuce-writer"
 
     targets_config: str = "/app/config/targets.yaml"
     check_timeout_seconds: float = 10.0
-
-    api_host: str = "0.0.0.0"
-    api_port: int = 8000
 
     log_level: str = "INFO"
 

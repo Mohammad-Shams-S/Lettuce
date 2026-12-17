@@ -34,19 +34,33 @@ def parse_seed_users(raw: str | None) -> list[tuple[str, str]]:
     return entries
 
 
+async def purge_ephemeral_users(conn: asyncpg.Connection) -> int:
+    """Delete all ephemeral accounts (their tokens cascade). Returns the count."""
+    result = await conn.execute("DELETE FROM api_users WHERE ephemeral")
+    return int(result.split()[-1])
+
+
 async def seed_users(conn: asyncpg.Connection, settings: Settings) -> None:
+    """Create the env-configured accounts as ephemeral.
+
+    If a username already exists (e.g. promoted to non-ephemeral), the insert
+    is a no-op and a log line is emitted.
+    """
     for username, password in parse_seed_users(settings.api_seed_users):
-        exists = await conn.fetchval(
-            "SELECT 1 FROM api_users WHERE username = $1", username
-        )
-        if exists:
-            continue
-        await conn.execute(
-            "INSERT INTO api_users (username, password_hash) VALUES ($1, $2)",
+        row = await conn.fetchval(
+            """
+            INSERT INTO api_users (username, password_hash, ephemeral)
+            VALUES ($1, $2, TRUE)
+            ON CONFLICT (username) DO NOTHING
+            RETURNING id
+            """,
             username,
             hash_password(password),
         )
-        logger.info("seeded API user %r", username)
+        if row is None:
+            logger.info("API user %r already exists; skipping ephemeral seed", username)
+        else:
+            logger.info("seeded ephemeral API user %r", username)
 
 
 async def authenticate(

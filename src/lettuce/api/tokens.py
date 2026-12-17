@@ -1,9 +1,9 @@
 import hashlib
 import secrets
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
+from pydantic import BaseModel, ConfigDict
 
 
 def generate_token() -> str:
@@ -14,8 +14,9 @@ def hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-@dataclass(frozen=True)
-class TokenInfo:
+class TokenInfo(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     username: str
     expires_at: datetime
 
@@ -64,7 +65,7 @@ async def issue_token(
     ttl_seconds: int,
 ) -> tuple[str, datetime]:
     raw = generate_token()
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+    expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
     await conn.execute(
         "INSERT INTO api_tokens (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",
         hash_token(raw),
@@ -83,8 +84,10 @@ async def lookup_token(
         """
         SELECT u.username, t.expires_at
         FROM api_tokens t
-        JOIN api_users u ON u.id = t.user_id
-        WHERE t.token_hash = $1 AND t.expires_at > $2 AND NOT u.disabled
+                 JOIN api_users u ON u.id = t.user_id
+        WHERE t.token_hash = $1
+          AND t.expires_at > $2
+          AND NOT u.disabled
         """,
         token_hash,
         now,
@@ -100,7 +103,8 @@ async def revoke_token(conn: asyncpg.Connection, token_hash: str) -> None:
 
 async def purge_expired_tokens(conn: asyncpg.Connection, now: datetime) -> int:
     result = await conn.execute(
-        "DELETE FROM api_tokens WHERE expires_at <= $1", now
+        "DELETE FROM api_tokens WHERE expires_at <= $1",
+        now,
     )
     # asyncpg returns "DELETE n"
     return int(result.split()[-1])

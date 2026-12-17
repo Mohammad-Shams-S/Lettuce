@@ -5,6 +5,7 @@ from pathlib import Path
 import asyncpg
 
 from lettuce.common.config import get_settings
+from lettuce.common.db import connect
 from lettuce.common.logging import configure_logging
 
 logger = logging.getLogger(__name__)
@@ -21,10 +22,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 async def apply_migrations(conn: asyncpg.Connection) -> None:
     await conn.execute(SCHEMA_MIGRATIONS_DDL)
-    applied = {
-        r["version"]
-        for r in await conn.fetch("SELECT version FROM schema_migrations")
-    }
+    applied = {r["version"] for r in await conn.fetch("SELECT version FROM schema_migrations")}
     files = sorted(SQL_DIR.glob("*.sql"))
     for path in files:
         version = path.stem  # e.g. "0001_init"
@@ -34,20 +32,15 @@ async def apply_migrations(conn: asyncpg.Connection) -> None:
         sql = path.read_text(encoding="utf-8")
         async with conn.transaction():
             await conn.execute(sql)
-            await conn.execute(
-                "INSERT INTO schema_migrations (version) VALUES ($1)", version
-            )
+            await conn.execute("INSERT INTO schema_migrations (version) VALUES ($1)", version)
         logger.info("applied %s", version)
 
 
 async def main() -> None:
     configure_logging()
     settings = get_settings()
-    conn = await asyncpg.connect(settings.require_database_url())
-    try:
+    async with connect(settings.require_database_url()) as conn:
         await apply_migrations(conn)
-    finally:
-        await conn.close()
 
 
 if __name__ == "__main__":

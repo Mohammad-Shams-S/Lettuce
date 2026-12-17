@@ -2,7 +2,6 @@ import asyncio
 from types import SimpleNamespace
 
 import asyncpg
-import pytest
 
 from lettuce.common.events import CheckEvent
 from lettuce.writer.app import _next_message, consume

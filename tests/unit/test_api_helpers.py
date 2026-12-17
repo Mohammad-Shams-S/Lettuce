@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -7,7 +7,7 @@ from lettuce.api.app import decode_cursor, encode_cursor
 
 
 def test_cursor_round_trip():
-    checked_at = datetime(2026, 12, 15, 12, 0, 0, 123456, tzinfo=timezone.utc)
+    checked_at = datetime(2026, 12, 15, 12, 0, 0, 123456, tzinfo=UTC)
     event_id = UUID("01a27a6d-7cdc-7a0c-b10c-7357f1a0c7a5")
     cursor = encode_cursor(checked_at, event_id)
     assert "=" not in cursor

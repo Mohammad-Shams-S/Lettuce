@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from random import uniform as random_uniform
 
 import httpx
@@ -22,22 +22,26 @@ async def run_target(
     timeout_seconds: float,
 ) -> None:
     await asyncio.sleep(random_uniform(0, min(target.interval_seconds, 5)))
+    logger.info("checker task started for %s", target.url)
     while True:
         tick_started = time.perf_counter()
-        checked_at = datetime.now(timezone.utc)
+        checked_at = datetime.now(UTC)
 
         try:
+            logger.debug("starting check for %s", target.url)
             event = await check_target(
                 client,
                 target,
                 timeout_seconds=timeout_seconds,
                 checked_at=checked_at,
             )
+            logger.debug("check completed for %s", target.url)
             await producer.send_and_wait(
                 topic,
                 event.to_bytes(),
                 key=target.url.encode("utf-8"),
             )
+            logger.debug("written check for %s to Kafka", target.url)
         except asyncio.CancelledError:
             raise
         except Exception:

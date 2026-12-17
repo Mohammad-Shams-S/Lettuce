@@ -1,6 +1,5 @@
 import hashlib
-from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
 
 from lettuce.api.tokens import TokenCache, TokenInfo, generate_token, hash_token
 
@@ -18,7 +17,7 @@ def test_hash_token_is_stable_sha256():
 
 def test_cache_hit_and_expiry():
     cache = TokenCache(max_entries=8)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     info = TokenInfo(username="alice", expires_at=now + timedelta(minutes=5))
     cache.put("h1", info, now)
     assert cache.get("h1", now) == info
@@ -27,10 +26,10 @@ def test_cache_hit_and_expiry():
 
 def test_cache_eviction_drops_oldest():
     cache = TokenCache(max_entries=2)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     future = now + timedelta(minutes=5)
-    cache.put("a", TokenInfo("u", future), now)
-    cache.put("b", TokenInfo("u", future), now)
-    cache.put("c", TokenInfo("u", future), now)
+    cache.put("a", TokenInfo(username="u", expires_at=future), now)
+    cache.put("b", TokenInfo(username="u", expires_at=future), now)
+    cache.put("c", TokenInfo(username="u", expires_at=future), now)
     assert cache.get("a", now) is None
     assert cache.get("c", now) is not None

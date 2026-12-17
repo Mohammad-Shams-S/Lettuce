@@ -1,0 +1,6 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="CI" type="PowerShellRunType" factoryName="PowerShell" scriptUrl="$PROJECT_DIR$/scripts/ci.ps1" scriptParameters="-Fix" workingDirectory="$ProjectFileDir$" executablePath="&quot;C:\Users\HOME\AppData\Local\Microsoft\WindowsApps\pwsh.exe&quot;">
+    <envs />
+    <method v="2" />
+  </configuration>
+</component>
