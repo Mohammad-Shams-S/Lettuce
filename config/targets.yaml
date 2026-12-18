@@ -2,16 +2,17 @@ targets:
   - name: example
     url: https://example.com
     interval_seconds: 30
+    regex: "Example Domain"
+
   - name: httpbin-200
-    id: 4f8e6b1e-2c1a-4b8f-9a3d-7e6f5c4b3a21
     url: https://httpbin.org/status/200
     interval_seconds: 15
-    regex: "httpbin"
-    expected_status: 200
+
   - name: httpbin-500
     url: https://httpbin.org/status/500
-    expected_status: 500
     interval_seconds: 60
+    expected_status: 500
+
   - name: invalid-dns
     url: https://does-not-exist.invalid
     interval_seconds: 30

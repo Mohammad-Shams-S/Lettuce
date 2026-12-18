@@ -106,8 +106,8 @@ async def consume(
 
 
 async def main() -> None:
-    configure_logging()
     settings = get_settings()
+    configure_logging(settings.log_level)
     database_url = settings.require_database_url()
     bootstrap_servers = settings.require_kafka_bootstrap_servers()
 

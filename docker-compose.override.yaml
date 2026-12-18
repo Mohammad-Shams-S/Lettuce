@@ -1,0 +1,17 @@
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lettuce-dev-password}
+
+  migrations:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://lettuce:lettuce-dev-password@postgres:5432/lettuce}
+
+  writer:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://lettuce:lettuce-dev-password@postgres:5432/lettuce}
+
+  api:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://lettuce:lettuce-dev-password@postgres:5432/lettuce}
+      API_SEED_USERS: ${API_SEED_USERS:-admin:admin-password}

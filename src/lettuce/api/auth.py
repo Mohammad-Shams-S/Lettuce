@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Annotated
 
@@ -73,11 +74,11 @@ async def authenticate(
             credentials.username,
         )
     if row is None:
-        verify_password(credentials.password, _DUMMY_HASH)
+        await asyncio.to_thread(verify_password, credentials.password, _DUMMY_HASH)
         valid = False
     else:
-        valid = (not row["disabled"]) and verify_password(
-            credentials.password, row["password_hash"]
+        valid = (not row["disabled"]) and await asyncio.to_thread(
+            verify_password, credentials.password, row["password_hash"]
         )
     if not valid:
         raise HTTPException(

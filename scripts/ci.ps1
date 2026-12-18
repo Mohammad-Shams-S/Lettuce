@@ -18,10 +18,11 @@ if ($Fix) {
     Step "ruff format"      { uv run ruff format . }
 }
 
-Step "ruff check"          { uv run ruff check . }
-Step "ruff format --check" { uv run ruff format --check . }
-Step "pyrefly check"       { uv run pyrefly check }
-Step "pytest tests/unit"   { uv run pytest tests/unit -q }
+Step "ruff check"                 { uv run ruff check . }
+Step "ruff format --check"        { uv run ruff format --check . }
+Step "pyrefly check"              { uv run pyrefly check }
+Step "pytest tests/unit"          { uv run pytest tests/unit -q }
+Step "pytest tests/integration"   { uv run pytest tests/integration -q }
 Step "docker compose build" {
     if (-not (Test-Path .env)) { Copy-Item .env.example .env }
     docker compose build

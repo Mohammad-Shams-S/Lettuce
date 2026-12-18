@@ -8,7 +8,8 @@ UPSERT_TARGET_SQL = """
 INSERT INTO targets (id, url, name, interval_seconds, regex, expected_status)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (id) DO UPDATE
-    SET name            = EXCLUDED.name,
+    SET url              = EXCLUDED.url,
+        name             = EXCLUDED.name,
         interval_seconds = EXCLUDED.interval_seconds,
         regex            = EXCLUDED.regex,
         expected_status  = EXCLUDED.expected_status
@@ -32,10 +33,17 @@ NOTIFY_SQL = "SELECT pg_notify($1, $2)"
 class CheckStore:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
-        self._known_targets: set[UUID] = set()
+        self._target_configs: dict[UUID, tuple[str, str, int, str | None, int | None]] = {}
 
     async def _ensure_target(self, event: CheckEvent) -> None:
-        if event.target_id in self._known_targets:
+        config = (
+            event.target_url,
+            event.target_name,
+            event.interval_seconds,
+            event.regex,
+            event.expected_status,
+        )
+        if self._target_configs.get(event.target_id) == config:
             return
         async with self._pool.acquire() as conn:
             await conn.execute(
@@ -47,7 +55,7 @@ class CheckStore:
                 event.regex,
                 event.expected_status,
             )
-        self._known_targets.add(event.target_id)
+        self._target_configs[event.target_id] = config
 
     async def store(self, event: CheckEvent) -> None:
         await self._ensure_target(event)
