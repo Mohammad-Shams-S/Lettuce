@@ -1,29 +1,15 @@
 import uuid
-from datetime import UTC, datetime
 
 import asyncpg
 import pytest
 
-from lettuce.common.events import CheckEvent, FailureReason
+from lettuce.common.events import FailureReason
 from lettuce.writer.store import CheckStore
 
 pytestmark = pytest.mark.integration
 
 
-def make_event(target_id: uuid.UUID | None = None, **overrides) -> CheckEvent:
-    tid = target_id or uuid.uuid4()
-    defaults = dict(
-        target_id=tid,
-        target_url=f"https://example.com/{tid.hex[:6]}",
-        target_name=f"t-{tid.hex[:6]}",
-        checked_at=datetime.now(UTC),
-        interval_seconds=30,
-        status_code=200,
-    )
-    return CheckEvent(**{**defaults, **overrides})
-
-
-async def test_store_creates_target_and_check(db_pool: asyncpg.Pool):
+async def test_store_creates_target_and_check(db_pool: asyncpg.Pool, make_event):
     store = CheckStore(db_pool)
     event = make_event()
     await store.store(event)
@@ -34,7 +20,7 @@ async def test_store_creates_target_and_check(db_pool: asyncpg.Pool):
     assert check is not None and check["status_code"] == 200
 
 
-async def test_store_is_idempotent(db_pool: asyncpg.Pool):
+async def test_store_is_idempotent(db_pool: asyncpg.Pool, make_event):
     store = CheckStore(db_pool)
     event = make_event()
     await store.store(event)
@@ -46,20 +32,34 @@ async def test_store_is_idempotent(db_pool: asyncpg.Pool):
     assert count == 1
 
 
-async def test_store_updates_target_config(db_pool: asyncpg.Pool):
+async def test_store_updates_target_config(db_pool: asyncpg.Pool, make_event):
+    store = CheckStore(db_pool)
     tid = uuid.uuid4()
     e1 = make_event(target_id=tid, target_name="old", interval_seconds=30)
     e2 = make_event(target_id=tid, target_name="new", interval_seconds=60, status_code=201)
-    await CheckStore(db_pool).store(e1)
-    # fresh store → fresh cache → upsert runs again
-    await CheckStore(db_pool).store(e2)
+    await store.store(e1)
+    await store.store(e2)  # same store: the config change is detected and upserted
     async with db_pool.acquire() as conn:
         target = await conn.fetchrow("SELECT * FROM targets WHERE id = $1", tid)
     assert target["name"] == "new"
     assert target["interval_seconds"] == 60
 
 
-async def test_store_expected_status_snapshot(db_pool: asyncpg.Pool):
+async def test_store_url_change_keeps_target_and_history(db_pool: asyncpg.Pool, make_event):
+    store = CheckStore(db_pool)
+    tid = uuid.uuid4()
+    e1 = make_event(target_id=tid, target_name="site", target_url="https://old.example.com")
+    e2 = make_event(target_id=tid, target_name="site", target_url="https://new.example.com")
+    await store.store(e1)
+    await store.store(e2)
+    async with db_pool.acquire() as conn:
+        target = await conn.fetchrow("SELECT url FROM targets WHERE id = $1", tid)
+        count = await conn.fetchval("SELECT count(*) FROM checks WHERE target_id = $1", tid)
+    assert target["url"] == "https://new.example.com"
+    assert count == 2
+
+
+async def test_store_expected_status_snapshot(db_pool: asyncpg.Pool, make_event):
     store = CheckStore(db_pool)
     event = make_event(status_code=503, expected_status=503)
     await store.store(event)
@@ -70,7 +70,7 @@ async def test_store_expected_status_snapshot(db_pool: asyncpg.Pool):
     assert row["expected_status"] == 503
 
 
-async def test_store_dns_failure(db_pool: asyncpg.Pool):
+async def test_store_dns_failure(db_pool: asyncpg.Pool, make_event):
     store = CheckStore(db_pool)
     event = make_event(status_code=None, failure_reason=FailureReason.DNS)
     await store.store(event)
@@ -80,7 +80,7 @@ async def test_store_dns_failure(db_pool: asyncpg.Pool):
     assert row["failure_reason"] == "dns"
 
 
-async def test_store_multiple_targets(db_pool: asyncpg.Pool):
+async def test_store_multiple_targets(db_pool: asyncpg.Pool, make_event):
     store = CheckStore(db_pool)
     events = [make_event() for _ in range(3)]
     for e in events:

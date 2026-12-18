@@ -41,10 +41,10 @@ class TargetConfig(TargetBase):
         if isinstance(url, str):
             url = url.strip()
             d["url"] = url
-            if not d.get("id"):
-                d["id"] = uuid5(NAMESPACE_URL, url)
             if not d.get("name"):
                 d["name"] = url
+            if not d.get("id"):
+                d["id"] = uuid5(NAMESPACE_URL, str(d["name"]))
         return d
 
     @field_validator("url")

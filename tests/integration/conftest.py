@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 
 import asyncpg
 import pytest
@@ -8,6 +9,7 @@ from testcontainers.community.kafka import KafkaContainer
 from testcontainers.community.postgres import PostgresContainer
 
 from lettuce.common.db import connect
+from lettuce.common.events import CheckEvent
 from lettuce.migrations.__main__ import apply_migrations
 
 
@@ -62,3 +64,17 @@ def kafka_container() -> Iterator[KafkaContainer]:
 @pytest.fixture(scope="session")
 def kafka_bootstrap(kafka_container: KafkaContainer) -> str:
     return kafka_container.get_bootstrap_server()
+
+
+@pytest.fixture(scope="session")
+def make_event(target_id: uuid.UUID | None = None, **overrides) -> CheckEvent:
+    tid = target_id or uuid.uuid4()
+    defaults = dict(
+        target_id=tid,
+        target_url=f"https://example.com/{tid.hex[:6]}",
+        target_name=f"t-{tid.hex[:6]}",
+        checked_at=datetime.now(UTC),
+        interval_seconds=30,
+        status_code=200,
+    )
+    return CheckEvent(**{**defaults, **overrides})
