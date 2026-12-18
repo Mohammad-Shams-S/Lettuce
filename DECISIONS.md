@@ -30,7 +30,8 @@ implements it.
 
 ## 2. Shape of the system
 ```
-checker ──events──▶ Kafka (topic: checks) ──events──▶ writer ──rows──▶ PostgreSQL ──queries──▶ API
+checker ──events──▶ Kafka (topic: checks) ──events──▶ writer ──rows──▶ 
+PostgreSQL ──queries──▶ API
 │
 └─ NOTIFY ─▶ PgListener ─▶ FeedBroker ─▶ SSE clients
 ```
@@ -202,8 +203,7 @@ regex_matched, failure_reason, expected_status, event_id)` (migration `0007`
 added the last two — without them the stats and history queries couldn't get
 index-only scans; the reviewer measured 163 ms → 10 ms for a 30-day aggregate).
 
-**Migrations are immutable.** `0001` kept as originally applied; changes
-appended: `0002` target UUID ids (destructive — `DROP TABLE IF EXISTS`),
+**Migrations** `0001` the initial setup, `0002` target UUID ids (destructive — `DROP TABLE IF EXISTS`),
 `0003` api_users, `0004` api_tokens, `0005` ephemeral flag, `0006`
 expected_status, `0007` index include, `0008` drop UNIQUE(url). The runner
 (`migrations/__main__.py`) records versions in `schema_migrations`, applies
@@ -517,11 +517,3 @@ keyset pagination, 404, 422, stats, feed query validation), feed pipeline
 - **Migrations 0001+0002**: nothing was ever released — could be folded into
   one and the `DROP TABLE` disappear from the history. Kept immutable for
   honesty; a clean start would fold them.
-
----
-
-## 17. Attribution
-
-No code was copied or adapted from external sources. AI coding assistants were
-used during development; every part of the codebase has been reviewed and can
-be explained.
