@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from lettuce.common.config import get_settings
 from lettuce.common.events import CheckEvent
 from lettuce.common.logging import configure_logging
-from lettuce.writer.store import CheckStore
+from lettuce.writer.store import CheckStore, TargetConflictError
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,17 @@ async def consume(
                 return
             try:
                 await store.store(event)
+                break
+            except TargetConflictError:
+                logger.critical(
+                    "target config conflict for event %s (offset %s); "
+                    "the writer will drop events for this target until the "
+                    "config is fixed. Fix config/targets.yaml, or wipe the db "
+                    "with `docker compose down -v`.",
+                    event.event_id,
+                    msg.offset,
+                    exc_info=True,
+                )
                 break
             except (
                 asyncpg.InterfaceError,

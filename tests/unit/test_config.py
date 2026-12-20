@@ -16,7 +16,6 @@ def test_defaults():
     assert s.kafka_topic == "checks"
     assert s.kafka_consumer_group == "lettuce-writer"
     assert s.check_timeout_seconds == 10.0
-    assert s.api_port == 8000
 
 
 def test_require_database_url():

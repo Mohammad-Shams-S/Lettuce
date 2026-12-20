@@ -14,6 +14,9 @@ from lettuce.api.tokens import TokenCache
 
 pytestmark = pytest.mark.integration
 
+_TEST_PASSWORD = "test-password"
+_TEST_HASH = hash_password(_TEST_PASSWORD, rounds=4)
+
 
 class _FakeRequest:
     async def is_disconnected(self) -> bool:
@@ -40,14 +43,13 @@ async def client(configured_app):
 @pytest_asyncio.fixture
 async def seeded_user(db_pool: asyncpg.Pool) -> tuple[str, str]:
     username = f"u-{uuid.uuid4().hex[:8]}"
-    password = "test-password"
     async with db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO api_users (username, password_hash, ephemeral) VALUES ($1, $2, FALSE)",
             username,
-            hash_password(password),
+            _TEST_HASH,
         )
-    return username, password
+    return username, _TEST_PASSWORD
 
 
 @pytest_asyncio.fixture

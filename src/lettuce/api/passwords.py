@@ -1,8 +1,8 @@
 import bcrypt
 
 
-def hash_password(plain: str) -> str:
-    return bcrypt.hashpw(plain.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
+def hash_password(plain: str, rounds: int = 12) -> str:
+    return bcrypt.hashpw(plain.encode("utf-8"), bcrypt.gensalt(rounds=rounds)).decode("ascii")
 
 
 def verify_password(plain: str, hashed: str) -> bool:

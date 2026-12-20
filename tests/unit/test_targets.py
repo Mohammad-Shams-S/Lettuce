@@ -154,3 +154,9 @@ def test_expected_status_optional_and_bounded():
     for bad in (99, 600):
         with pytest.raises(ValidationError):
             TargetConfig(url="https://example.com", interval_seconds=30, expected_status=bad)
+
+
+def test_id_derives_from_name():
+    a = TargetConfig(url="https://a.example", interval_seconds=30, name="alpha")
+    b = TargetConfig(url="https://b.example", interval_seconds=30, name="alpha")
+    assert a.id == b.id

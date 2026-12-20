@@ -18,10 +18,8 @@ class Settings(BaseSettings):
     api_token_ttl_seconds: int = 3600
     api_token_cache_max: int = 1024
 
-    api_feed_poll_seconds: float = 2.0
-
     # api_host: str = "0.0.0.0"
-    api_port: int = 8000
+    # api_port: int = 8000
 
     kafka_bootstrap_servers: str | None = None
     kafka_topic: str = "checks"
@@ -39,7 +37,7 @@ class Settings(BaseSettings):
             raise RuntimeError(
                 "DATABASE_URL is not set. Provide it in the environment. "
                 "For docker compose dev, `docker compose up` supplies a default "
-                "via docker-compose.override.yml; see .env.example for the "
+                "via docker-compose.override.yaml; see .env.example for the "
                 "variables this service reads.",
             )
         return self.database_url

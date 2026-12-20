@@ -4,6 +4,11 @@ import asyncpg
 
 from lettuce.common.events import CheckEvent, CheckNotification
 
+
+class TargetConflictError(Exception):
+    """Incoming target id conflicts with an existing target name in the db."""
+
+
 UPSERT_TARGET_SQL = """
 INSERT INTO targets (id, url, name, interval_seconds, regex, expected_status)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -46,15 +51,24 @@ class CheckStore:
         if self._target_configs.get(event.target_id) == config:
             return
         async with self._pool.acquire() as conn:
-            await conn.execute(
-                UPSERT_TARGET_SQL,
-                event.target_id,
-                event.target_url,
-                event.target_name,
-                event.interval_seconds,
-                event.regex,
-                event.expected_status,
-            )
+            try:
+                await conn.execute(
+                    UPSERT_TARGET_SQL,
+                    event.target_id,
+                    event.target_url,
+                    event.target_name,
+                    event.interval_seconds,
+                    event.regex,
+                    event.expected_status,
+                )
+            except asyncpg.UniqueViolationError as exc:
+                existing_id = await conn.fetchval(
+                    "SELECT id FROM targets WHERE name = $1", event.target_name
+                )
+                raise TargetConflictError(
+                    f"target {event.target_name!r}: incoming id {event.target_id} "
+                    f"conflicts with existing id {existing_id}"
+                ) from exc
         self._target_configs[event.target_id] = config
 
     async def store(self, event: CheckEvent) -> None:

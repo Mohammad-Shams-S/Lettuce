@@ -22,6 +22,7 @@ from lettuce.api.schemas import (
     ChecksQuery,
     FeedQuery,
     LatestCheck,
+    MeResponse,
     ResponseTimeStats,
     StatsQuery,
     TargetListResponse,
@@ -36,7 +37,6 @@ from lettuce.api.tokens import (
     revoke_token,
 )
 from lettuce.common.config import get_settings
-from lettuce.common.logging import configure_logging
 
 logger = logging.getLogger(__name__)
 
@@ -66,29 +66,26 @@ def decode_cursor(cursor: str) -> tuple[datetime, UUID]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    configure_logging(settings.log_level)
     app.state.token_cache = TokenCache(settings.api_token_cache_max)
     app.state.feed_broker = FeedBroker()
-    pool = asyncpg.create_pool(
-        settings.require_database_url(),
-        min_size=1,
-        max_size=5,
-    )
+    pool = asyncpg.create_pool(settings.require_database_url(), min_size=1, max_size=5)
     app.state.pool = pool
     async with pool:
         async with pool.acquire() as conn:
             await purge_ephemeral_users(conn)
             await seed_users(conn, settings)
-            if not settings.api_seed_users:
-                logger.warning(
-                    "API_SEED_USERS is not set and no account was seeded; "
-                    "all data endpoints will return 401 without an account. See .env.example."
-                )
             await purge_expired_tokens(conn, datetime.now(UTC))
         listener = PgListener(settings.require_database_url(), app.state.feed_broker)
         async with listener:
             app.state.listener = listener
-            yield
+            try:
+                yield
+            finally:
+                try:
+                    async with pool.acquire() as conn:
+                        await purge_ephemeral_users(conn)
+                except Exception:
+                    logger.exception("failed to purge ephemeral users on shutdown")
 
 
 app = FastAPI(title="Lettuce", version="0.1.0", lifespan=lifespan)
@@ -144,6 +141,11 @@ async def get_account(pool: PoolDep, token: TokenDep) -> AccountResponse:
     if row is None:
         raise HTTPException(status_code=404, detail="account not found")
     return AccountResponse(**dict(row))
+
+
+@app.get("/auth/me", response_model=MeResponse, tags=["auth"])
+async def me(token: TokenDep) -> MeResponse:
+    return MeResponse(username=token.username, expires_at=token.expires_at)
 
 
 @app.get(

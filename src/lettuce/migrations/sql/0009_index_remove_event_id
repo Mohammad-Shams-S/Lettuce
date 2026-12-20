@@ -1,0 +1,17 @@
+-- 0009: drop event_id from the index INCLUDE list.
+-- event_id was added in 0007 for the history cursor tiebreaker
+-- ((checked_at, event_id) < ...), but only history pages (≤501 rows) use
+-- it, and no measurable improvement was observed there — while it costs
+-- 16 bytes on every index entry. Key on (target_id, checked_at DESC) and
+-- INCLUDE only the columns the aggregate and filter predicates read.
+DROP INDEX checks_target_checked_at_desc_idx;
+
+CREATE INDEX checks_target_checked_at_desc_idx
+    ON checks (target_id, checked_at DESC)
+    INCLUDE (
+        status_code,
+        response_time_ms,
+        regex_matched,
+        failure_reason,
+        expected_status
+    );

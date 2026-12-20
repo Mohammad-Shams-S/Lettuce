@@ -1,3 +1,4 @@
+import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -11,6 +12,8 @@ from testcontainers.community.postgres import PostgresContainer
 from lettuce.common.db import connect
 from lettuce.common.events import CheckEvent
 from lettuce.migrations.__main__ import apply_migrations
+
+os.environ.setdefault("TESTCONTAINERS_HOST_OVERRIDE", "127.0.0.1")
 
 
 @pytest.fixture(scope="session")
@@ -63,7 +66,7 @@ def kafka_container() -> Iterator[KafkaContainer]:
 
 @pytest.fixture(scope="session")
 def kafka_bootstrap(kafka_container: KafkaContainer) -> str:
-    return kafka_container.get_bootstrap_server()
+    return kafka_container.get_bootstrap_server().replace("localhost", "127.0.0.1")
 
 
 @pytest.fixture(scope="session")

@@ -47,6 +47,7 @@ async def seed_users(conn: asyncpg.Connection, settings: Settings) -> None:
     If a username already exists (e.g. promoted to non-ephemeral), the insert
     is a no-op and a log line is emitted.
     """
+
     for username, password in parse_seed_users(settings.api_seed_users):
         row = await conn.fetchval(
             """
@@ -56,7 +57,7 @@ async def seed_users(conn: asyncpg.Connection, settings: Settings) -> None:
             RETURNING id
             """,
             username,
-            hash_password(password),
+            await asyncio.to_thread(hash_password, password),  # ← here
         )
         if row is None:
             logger.info("API user %r already exists; skipping ephemeral seed", username)

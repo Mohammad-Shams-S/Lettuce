@@ -41,7 +41,7 @@ async def run_target(
                 timeout_seconds=timeout_seconds,
                 checked_at=checked_at,
             )
-            pending = PendingEvent(key=target.url.encode("utf-8"), payload=event.to_bytes())
+            pending = PendingEvent(key=str(target.id).encode("utf-8"), payload=event.to_bytes())
             try:
                 queue.put_nowait(pending)
             except asyncio.QueueFull:

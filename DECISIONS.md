@@ -95,9 +95,11 @@ explicit creation makes the topic part of the Compose file and means it exists
 before any service starts. Three partitions gives headroom for a future
 multi-writer consumer group.
 
-**Messages keyed by target URL.** `key=target.url.encode("utf-8")` in
+**Messages keyed by target id.** `key=str(target.id).encode("utf-8")` in
 `checker/runner.py`. All checks for one target land in the same partition, so
-the writer sees them in order per target.
+the writer sees them in order per target. The key is the id, not the URL: since
+§6.1 makes the URL a mutable attribute, keying by URL would move a target's
+checks to a different partition after a URL edit.
 
 ---
 
@@ -111,7 +113,8 @@ required values raise a clear `RuntimeError` naming the variable and pointing
 at `.env.example`.
 
 **How `docker compose up` works on a clean clone.** `docker-compose.yaml` holds
-non-secret defaults (`KAFKA_BOOTSTRAP_SERVERS=kafka:29092`, `API_PORT=8000`, …)
+non-secret defaults (`KAFKA_BOOTSTRAP_SERVERS=kafka:29092`, `KAFKA_TOPIC=checks`,
+`LOG_LEVEL=INFO`, …)
 and leaves secrets empty (`${DATABASE_URL:-}`). `docker-compose.override.yaml`
 — auto-loaded by Compose when no `-f` is passed — supplies dev defaults for the
 secrets (`POSTGRES_PASSWORD=lettuce-dev-password`, the matching `DATABASE_URL`,
@@ -129,7 +132,9 @@ other interpolation, and a default-on-clean-clone *is* dev mode by definition.
 `python -m lettuce.migrations` and exits; the long-running services depend on
 `service_completed_successfully`. Removes the writer-vs-API startup race and
 makes a migration failure visible (the barrier stops the stack).
-`migrations` waits only for Postgres (not Kafka — it doesn't use Kafka).
+`migrations` depends on Postgres and on `kafka-init` (which itself waits for a
+healthy Kafka); it does not use Kafka directly — the dependency is the startup
+order, not a runtime need.
 
 **Health checks.** Kafka via `kafka-broker-api-versions.sh`, Postgres via
 `pg_isready`, API via `/healthz` (added to Compose after review). Checker and
@@ -147,16 +152,18 @@ unless-stopped` on long-running services, `restart: "no"` on one-offs.
 defaults to the URL. `url` is a mutable attribute; `UNIQUE(url)` was dropped
 in migration `0008`.
 
-- Why: the brief's example change (edit a URL, keep the name) is a common
-  operation. With `uuid5(url)` it made a new id under an existing name, the
+- Why: editing a target's URL while keeping its name is a common operation. With `uuid5(url)` it made a new id under an existing name, the
   writer's upsert conflicted on `targets.name`, the integrity error was
   treated as permanent, and every event for that target was dropped
-  (caught by the reviewer's scratch test). Making the name the identity means:
+  (caught by an AI-assisted review of 18 Dec 2026 — §17). Making the name the identity means:
   URL edit → same id → `ON CONFLICT (id) DO UPDATE` updates the URL, history
   preserved. Rename with a pinned `id:` → same id → history preserved.
-  Rename without pinning → a new target; the old row stays stale (see §7).
-- `UNIQUE(name)` stays (it's the identity); `UNIQUE(url)` dropped — two
-  targets watching one URL with different regex/interval should be allowed.
+  Rename without pinning → a new target; the old row stays stale (see §8 and §16).
+- `UNIQUE(name)` stays (it's the identity); `UNIQUE(url)` was dropped because a
+  rename (new id, same URL) would otherwise collide with the now-stale row of
+  the previous name. The config loader still rejects two entries with the same
+  URL (`TargetsFile._unique`, unit-tested) — the DB-level constraint is gone,
+  the loader-level check is not.
 - Unnamed targets (name defaults to URL) get the same ids as the previous
   `uuid5(url)` scheme, so nothing changes for them.
 - Rejected: name as primary key (renames cascade, Kafka key stability);
@@ -199,28 +206,35 @@ transport failures (`dns`, `timeout`, `connection_refused`, `tls`,
 
 **One index, shaped for the queries.** `checks_target_checked_at_desc_idx` on
 `(target_id, checked_at DESC) INCLUDE (status_code, response_time_ms,
-regex_matched, failure_reason, expected_status, event_id)` (migration `0007`
-added the last two — without them the stats and history queries couldn't get
-index-only scans; the reviewer measured 163 ms → 10 ms for a 30-day aggregate).
+regex_matched, failure_reason, expected_status)` (migration `0007` added
+`expected_status` and `event_id`; without them the stats and history queries
+couldn't get index-only scans — a 30-day aggregate for a 60 s target went from
+163 ms to ~8–9 ms, an AI-assisted review of 18 Dec 2026, cold-to-warm-cache
+range 2–18× — and migration `0009` dropped `event_id` back out: only the history
+query reads it, on ≤ 501 rows per page, and it cost 16 bytes per index entry).
 
 **Migrations** `0001` the initial setup, `0002` target UUID ids (destructive — `DROP TABLE IF EXISTS`),
 `0003` api_users, `0004` api_tokens, `0005` ephemeral flag, `0006`
-expected_status, `0007` index include, `0008` drop UNIQUE(url). The runner
+expected_status, `0007` index include, `0008` drop UNIQUE(url), `0009` drop
+`event_id` from the index include list. The runner
 (`migrations/__main__.py`) records versions in `schema_migrations`, applies
 one transaction per file, ships the SQL as package data (hatch
 `force-include`), version = filename stem.
 
 **No partitioning, no retention — documented as next steps.** One unpartitioned
 table; monthly `RANGE (checked_at)` partitioning with `DETACH`/archive is the
-plan (§9). The reviewer's numbers (237 B/check with both indexes; 1,000 targets
-at 60 s = ~130M rows over 90 days) are the reason it's on the list.
+plan (§16). An AI-assisted review of 18 Dec 2026 measured ~270 B/check with both indexes
+after 0007 (~254 B after 0009, from the 16 B/entry event_id savings); 1,000
+targets at 60 s = ~130M rows over 90 days. That order of magnitude is why
+partitioning and retention are on the list.
 
 ---
 
 ## 7. Checker
 
 **One long-lived task per target.** `run_target` (`checker/runner.py`) is a
-loop: check → enqueue → sleep `interval − elapsed` (no drift). Initial jitter
+loop: check → enqueue → sleep `interval − elapsed`. Measured: ~10 ms per tick
+late on a 15 s target (event-loop scheduling), bounded but not zero. Initial jitter
 `uniform(0, min(interval, 5))` to avoid a thundering herd on startup. A slow
 target delays only itself. Durations use `perf_counter`; timestamps
 `datetime.now(UTC)`.
@@ -232,8 +246,10 @@ target delays only itself. Durations use `perf_counter`; timestamps
 **Publishing is decoupled from scheduling.** `run_target` puts a `PendingEvent`
 on a bounded `asyncio.Queue` (`put_nowait`; on full, log + drop) and schedules
 the next check immediately; a separate `publisher` task drains the queue and
-retries sends. Caught by the reviewer: with `send_and_wait` inline, a Kafka
-outage stalled the schedule (55.9 s gap for a 15 s target, results discarded).
+retries sends. Caught by an AI-assisted review of 18 Dec 2026: with `send_and_wait` inline,
+a Kafka outage stalled the schedule (55.9 s gap for a 15 s target, results
+discarded). After the fix: a broker stopped for 53 s, no check missed, all
+results stored once it returned.
 Shutdown drains the queue for up to 10 s before cancelling the publisher.
 
 **HTTP and failure classification.** `httpx.AsyncClient(follow_redirects=True,
@@ -255,9 +271,9 @@ DNS failure is a check-time outcome, not a config error.
 **At-least-once with idempotent writes.** `acks=all` on the producer;
 consumer group `lettuce-writer`, `enable_auto_commit=False`,
 `auto_offset_reset="earliest"`; offset committed *after* the row is stored;
-`INSERT … ON CONFLICT (event_id) DO NOTHING RETURNING event_id`. The reviewer's
-test: Postgres down for 45 s → 54 events in Kafka, 54 rows afterwards, nothing
-lost or duplicated. Duplicate deliveries (`RETURNING` empty) do not re-notify.
+`INSERT … ON CONFLICT (event_id) DO NOTHING RETURNING event_id`. An
+AI-assisted review of 18 Dec 2026 ran Postgres down for 45 s → 54 events in
+Kafka, 54 rows afterwards, nothing lost or duplicated. Duplicate deliveries (`RETURNING` empty) do not re-notify.
 
 **Error classification in the consume loop** (`writer/app.py`):
 - `InterfaceError`, `DataError`, `IntegrityConstraintViolationError` →
@@ -273,13 +289,26 @@ lost or duplicated. Duplicate deliveries (`RETURNING` empty) do not re-notify.
   `asyncio.wait(FIRST_COMPLETED)` — prompt shutdown instead of waiting for the
   next message. (The malformed/tombstone branches previously skipped the
   commit by `continue`; that's now explicit.)
-- Commit failures: log and rely on redelivery.
+
+**Target name/id conflict.** The target upsert is `ON CONFLICT (id) DO UPDATE`.
+If the incoming id has no db row but the name is already used by a *different*
+id (pinning a new `id:` on an existing name, or running against a database
+created before migration 0008), the insert hits `UNIQUE(name)` instead — a
+`UniqueViolationError` that `ON CONFLICT (id)` doesn't absorb. `CheckStore`
+raises this as `TargetConflictError`; `writer/app.py` catches it before the
+generic integrity branch, logs **CRITICAL** with both ids and the recovery hint,
+and drops + commits the event. The writer keeps running; every subsequent
+event for that target follows the same path until the config is fixed. The
+"stop the writer and signal the checker" variant was considered and not
+implemented — it needs a control channel between components (§16). The
+default rename path (same id, different name → `ON CONFLICT (id) DO UPDATE`)
+is untouched.
 
 **`CheckStore` (`writer/store.py`).** In-process cache
 `target_id → (url, name, interval_seconds, regex, expected_status)`; the target
 upsert (`ON CONFLICT (id) DO UPDATE`) runs only when the tuple changes — so a
-config edit reaches `targets` without a writer restart (caught by the
-reviewer: previously the cache never re-upserted). `pg_notify` fires only when
+config edit reaches `targets` without a writer restart (caught by an
+AI-assisted review of 18 Dec 2026: previously the cache never re-upserted). `pg_notify` fires only when
 `INSERT … RETURNING` produced a row (skips Kafka redeliveries).
 
 **Known limitations recorded:** removed targets stay in `targets` (no
@@ -298,15 +327,17 @@ rejected — strict parsing plus a new topic for breaking changes is the plan).
 **Latest result per target**: `LEFT JOIN LATERAL (SELECT … ORDER BY checked_at
 DESC LIMIT 1)` on the composite index; `ORDER BY t.name`. No denormalized
 `latest_checks` table — the lateral probe is one index seek per target and
-grows with the number of targets, not the number of checks (1.2 ms measured at
-1.4M rows).
+grows with the number of targets, not the number of checks (0.1–0.7 ms at
+1.4M rows, after migration 0007 — index-only; an AI-assisted review of
+18 Dec 2026).
 
 **Keyset pagination** on `(checked_at, event_id)` with an opaque base64 cursor
 (`checked_at` ISO + `event_id`), `(checked_at, event_id) < ($k, $k+1)`,
 fetch `limit + 1` to know if there's a next page. `from` inclusive / `to`
 exclusive; naive datetimes treated as UTC; `from ≥ to` → 422; bad cursor →
-400; unknown target → 404. Rejected: `LIMIT/OFFSET` (linear scan, 259k rows
-deep still 0.12 ms with keyset).
+400; unknown target → 404. Rejected: `LIMIT/OFFSET` (linear scan; a
+cursor 259k rows deep is still ~0.1 ms with keyset — AI-assisted review of
+18 Dec 2026).
 
 **Stats**: `count(*)`, `available_checks` with a `FILTER` matching `is_ok()`
 in SQL (same predicate as the model), `avg/min/max`, `percentile_cont(0.5/0.95)`
@@ -316,9 +347,7 @@ need a sort) — roll-ups are the next step.
 **Query validation by model**: `ChecksQuery`, `StatsQuery`, `FeedQuery` have
 `extra="forbid"`, so `?heartbeat=5` or `?bogus=1` is a 422 instead of silently
 ignored. `/targets` and `/healthz` have no query params and no model (unknown
-params there are ignored — the remaining gap). A route-class strictness layer
-was written and dropped: model-based strictness covered the routes that take
-input without the custom route class.
+params there are ignored — the remaining gap).
 
 **Availability definition**: `failure_reason IS NULL AND status_code IS NOT
 NULL AND (expected_status IS NOT NULL ? status_code = expected_status :
@@ -326,14 +355,13 @@ status_code BETWEEN 200 AND 499)` — 2xx–4xx is up by default, a failed regex
 match does not make a target down. This is a product decision, stated here
 because the brief leaves it open.
 
-**OOP shape of the models**: `CheckResult` base (fields + UTC normalization +
+**OOP shape of the models**: `CheckResult` base (fields + UTC normalisation +
 outcome validator + `is_ok()`), subclasses `CheckEvent` (wire, `extra="forbid"`),
 `CheckItem`, `LatestCheck`, `TargetFeedEvent`. `TargetBase` → `TargetConfig` /
 `TargetSummary`. `TokenInfo` → `TokenResponse` / `MeResponse`. Generic
-`ListResponse[T]`. Inheritance is only for shared *behavior*; a proposed
-`TargetScoped` request-model hierarchy was added and reverted as
-over-abstraction (one field, no behavior). A Protocol-traits + service-objects
-refactor was considered and deliberately not done.
+`ListResponse[T]`. Inheritance is only for shared *behavior*; a
+Protocol-traits + service-objects refactor was considered and deliberately not
+done.
 
 ---
 
@@ -349,13 +377,12 @@ The brief does not ask for auth. It was added as a production-minded extra;
   positive hits only, expired-first then insertion-order eviction; DB lookup
   only on miss. Trade-off: per-process — logout/disable is honoured on other
   replicas only when the cache entry expires.
-- **bcrypt** for passwords (cost 12; tests precompute a rounds=4 hash); dummy
-  hash verify for unknown usernames (timing); `asyncio.to_thread` for both
-  verify and hash so the event loop isn't blocked (~250 ms per verify).
+- **bcrypt** for passwords (cost 12); dummy hash verify for unknown usernames
+  (timing); `asyncio.to_thread` for both verify and hash so the event loop
+  isn't blocked (~250 ms per verify).
 - **Seeded ephemeral accounts**: `API_SEED_USERS=user:pass,…`; created at API
   startup with `ephemeral=true` and `ON CONFLICT (username) DO NOTHING` + log;
-  startup purges all ephemeral users first (tokens cascade), shutdown purges
-  best-effort. A promoted account (`ephemeral=false`) survives restarts and the
+  startup purges all ephemeral users first (tokens cascade). A promoted account (`ephemeral=false`) survives restarts and the
   seed becomes a logged no-op. Trade-off: a restart logs everyone out, and a
   second replica would purge the first's ephemeral user. That's the dev-account
   semantics; production would promote the account or not use seeding.
@@ -392,21 +419,26 @@ connection (`stream_feed`). Polling the DB was built first and replaced.
 
 ---
 
-## 12. Dual-stack (IPv4 + IPv6)
+## 12. Networking and IPv4-only publishing
 
-The API binds two pre-bound sockets — `0.0.0.0:port` and `::`:port with
-`IPV6_V6ONLY=1` — and hands both to `uvicorn.Server.run(sockets=…)`
-(`api/__main__.py`). IPv6 bind failure is logged and the service continues
-IPv4-only. Compose publishes both host families (`0.0.0.0` and `::`).
+The API binds inside the container on `0.0.0.0:8000` (hardcoded — see §5 on why
+`API_HOST`/`API_PORT` were removed). Compose publishes that port on the host as
+`127.0.0.1:8000:8000` only.
 
-- `API_HOST=::` alone was tried and rejected: `IPV6_V6ONLY` defaults differ by
-  environment and uvicorn may set it, producing a v6-only socket that Docker's
-  IPv4 bridge forwarding can't reach.
-- Docker Desktop for Windows does not create IPv6 host listeners for published
-  ports; on Windows dev use `127.0.0.1` (`netsh portproxy` v6→v4 is a
-  host-level workaround, not shipped). Linux hosts publish both.
-- Production recommendation: a dual-stack reverse proxy in front (also
-  terminates TLS and sets `proxy_buffering off` for SSE).
+- `docker compose up` publishes IPv4 loopback only. On a Linux host with IPv6
+  disabled, Docker cannot bind `[::1]:8000` — this would fail the brief's
+  one-command start. Publishing one IPv4 loopback entry avoids that class of
+  problem entirely.
+- `API_HOST=::` inside the container was tried and rejected: `IPV6_V6ONLY`
+  defaults differ by environment and uvicorn may set it, producing a v6-only
+  socket that Docker's IPv4 bridge forwarding can't reach.
+- IPv6 in production is delegated to a reverse proxy (also terminates TLS and
+  sets `proxy_buffering off` for SSE) — one listener on both families in front
+  of an IPv4-loopback app is the normal arrangement.
+- Docker Desktop for Windows publishes IPv4 only; `localhost` resolves to
+  `::1` first there, and clients that don't do Happy Eyeballs (notably Windows
+  PowerShell's `Invoke-RestMethod`) stall on the dead attempt — dev commands
+  use `127.0.0.1`.
 
 ---
 
@@ -428,16 +460,18 @@ test. Covers migrations (tables, idempotency, all files recorded, CHECK
 constraints), writer store (create, idempotent, config update through one
 store, URL change keeps id and history, expected_status snapshot, DNS
 failure), Kafka pipeline (produce → consume → store, redelivery idempotent,
-the writer's real `consume()` loop with a consumer group), API via
+the writer's real `consume()` loop with a consumer group; the Kafka container
+is Testcontainers' default `confluentinc/cp-kafka:7.6.0` — the Kafka protocol
+surface these tests cover is the same as the shipped `apache/kafka:3.8.1`), API via
 `httpx.ASGITransport` (health, auth 401/login/logout/account, targets latest,
 keyset pagination, 404, 422, stats, feed query validation), feed pipeline
 (PgListener delivers, stream initial + change, suppresses non-change).
 
-**CI** (`.github/workflows/ci.yml`): two jobs on every push and PR —
+**CI** (`.github/workflows/ci.yaml`): two jobs on every push and PR —
 `static-and-unit` (ruff check, ruff format --check, pyrefly, unit tests,
 `docker compose build`) and `integration` (Testcontainers; no compose). CI runs
-`--check` mode only; `--fix`/format live in the local script
-(`scripts/ci.ps1 -Fix`).
+`--check` mode only; locally, run `uv run ruff check . --fix` and
+`uv run ruff format .` before pushing to satisfy the checks.
 
 **Tooling**: uv (lockfile, `uv sync --frozen`), ruff (lint + format), pyrefly
 (type check), pytest + pytest-asyncio (auto mode, function-scoped fixture loop).
@@ -453,16 +487,17 @@ keyset pagination, 404, 422, stats, feed query validation), feed pipeline
 - `schema_version` event field → `extra="forbid"` plus a new topic for breaking changes.
 - Discriminated-union outcome → flat model + validator + DB CHECK.
 - Polling SSE feed → LISTEN/NOTIFY; sentinel heartbeat → orthogonal `mode`.
-- `TargetScoped`/`*Request` request-model hierarchy and `StrictQueryAPIRoute` →
-  reverted / dropped; query models with `extra="forbid"` cover the routes that
-  take input.
+- IPv6 publishing → IPv4 loopback only; IPv6 delegated to a reverse proxy (§12).
 - Protocol-traits + services OOP refactor → considered, deliberately not done.
 - Unbounded `commit()` retry → log and rely on redelivery; permanent DB errors
   classified and dropped.
-- `API_HOST=::` single socket → two pre-bound sockets with `IPV6_V6ONLY=1`.
 - Shared session DB vs. fresh DB per integration test → fresh DB per test.
 - Availability `< 500` → expected_status-aware predicate shared by Python and SQL.
 - Checker `send_and_wait` inline → bounded queue + publisher task.
+- Checker reconciling `targets.yaml` against the `targets` table at startup →
+  not implemented; the checker stays DB-free and the writer handles the
+  `UNIQUE(name)` conflict (`TargetConflictError`; §8). The full bidirectional
+  control channel is in §16.
 
 ---
 
@@ -484,6 +519,8 @@ keyset pagination, 404, 422, stats, feed query validation), feed pipeline
 - Target deletion semantics? (Chose `ON DELETE CASCADE`; no deletion UI.)
 - Response-time definition: whole GET including redirects and body, timeout
   per phase, null on failure — acceptable?
+- Would a control channel and admin API between the components be in scope?
+  (Not implemented; §16.)
 
 ---
 
@@ -491,9 +528,14 @@ keyset pagination, 404, 422, stats, feed query validation), feed pipeline
 
 - **Partition `checks` by month** (`RANGE (checked_at)`), retention via
   `DETACH`/archive; PK becomes `(event_id, checked_at)`; pre-create partitions.
-- **Roll-ups** for long ranges (hourly availability/percentile aggregates) and
-  a bounded default `from` for `/stats`; exact `percentile_cont` on months of
-  rows needs a sort larger than `work_mem`.
+- **Roll-ups** for long ranges: per `(target_id, bucket)` store `count`,
+  `available_count`, `sum_response_time_ms`, `min`, `max` — all exact and
+  composable (avg = sum / count, min = min over buckets, max = max over buckets)
+  — plus a **response-time histogram** per bucket; percentiles from the
+  histogram are approximate (a histogram composes exactly, an exact percentile
+  cannot be derived from per-bucket percentiles). A bounded default `from` for
+  `/stats` is the cheap alternative; exact `percentile_cont` on months of rows
+  needs a sort larger than `work_mem`.
 - **DLQ topic** for malformed / permanently failing events instead of
   drop-and-commit; Kafka→DB reconciliation job for the produce→commit window.
 - **Target lifecycle**: `last_seen_at` on `targets`, API flag for stale/removed
@@ -514,6 +556,30 @@ keyset pagination, 404, 422, stats, feed query validation), feed pipeline
 - **Schema evolution**: new topic per incompatible version; schema registry if
   multiple teams consume.
 - **CI extras**: coverage, image publishing (GHCR), pre-commit hooks.
+- **Control channel and admin API.** A bidirectional channel between the
+  components would let the checker submit `targets.yaml` to the writer for
+  validation before any check runs, and let the writer signal accept/reject so
+  the checker exits on bad config rather than the writer discovering a conflict
+  on the first event. An admin section on the API could expose component
+  liveness (consumer lag, listener state, checker last-seen) and accept commands
+  (validate config, pause a target). Today the `TargetConflictError` (§8) is
+  loud and drops the offending event, but only after the fact, in the writer's
+  log.
 - **Migrations 0001+0002**: nothing was ever released — could be folded into
   one and the `DROP TABLE` disappear from the history. Kept immutable for
   honesty; a clean start would fold them.
+
+---
+
+## 17. Attribution
+
+No code was copied or adapted from external sources. AI coding assistants
+were used during development; every part of the codebase has been reviewed and
+can be explained.
+
+Quantitative claims in this file attributed to an "AI-assisted review of
+18 Dec 2026" — the 1.4M-row EXPLAIN figures, the 54-of-54 DB-outage test, the
+55.9 s Kafka-outage gap, the byte-per-check figures — were produced by a
+Claude-based code review run against this repository on that date, on a laptop
+with 1.4 million synthetic rows. They are cited as the source of the design
+changes noted alongside them.

@@ -90,3 +90,50 @@ async def test_store_multiple_targets(db_pool: asyncpg.Pool, make_event):
         ccount = await conn.fetchval("SELECT count(*) FROM checks")
     assert tcount == 3
     assert ccount == 3
+
+
+async def test_consume_handles_name_conflict_loudly(db_pool: asyncpg.Pool, caplog, make_event):
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+
+    from lettuce.writer.app import consume
+    from lettuce.writer.store import CheckStore
+
+    old_id = uuid.uuid4()
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO targets (id, url, name, interval_seconds) VALUES ($1, $2, $3, 30)",
+            old_id,
+            "https://example.com/alpha",
+            "alpha",
+        )
+    conflicting = make_event(
+        target_id=uuid.uuid4(),
+        target_name="alpha",
+        target_url="https://example.com/alpha",
+    )
+
+    stop = asyncio.Event()
+
+    class OneShotConsumer:
+        def __init__(self, msg):
+            self._msg = msg
+            self.commits = 0
+
+        async def getone(self):
+            return self._msg
+
+        async def commit(self):
+            self.commits += 1
+            stop.set()  # ← same fix
+
+    consumer = OneShotConsumer(
+        SimpleNamespace(topic="checks", offset=0, value=conflicting.to_bytes())
+    )
+
+    with caplog.at_level(logging.CRITICAL, logger="lettuce.writer.app"):
+        await consume(consumer, CheckStore(db_pool), stop)
+
+    assert consumer.commits == 1
+    assert any("target config conflict" in r.message for r in caplog.records)

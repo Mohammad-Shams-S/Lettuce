@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from types import SimpleNamespace
 
 import asyncpg
@@ -85,4 +86,36 @@ async def test_transient_db_error_is_retried(make_event, monkeypatch):
     store = FakeStore(fail_times=1)
     await consume(consumer, store, stop)
     assert store.events == [event]
+    assert consumer.commits == 1
+
+
+async def test_consume_logs_critical_on_target_conflict(make_event, caplog):
+    from lettuce.writer.store import TargetConflictError
+
+    stop = asyncio.Event()
+
+    class ConflictStore:
+        async def store(self, event):
+            raise TargetConflictError("name already used by another id")
+
+    class OneShotConsumer:
+        def __init__(self, msg):
+            self._msg = msg
+            self.commits = 0
+
+        async def getone(self):
+            return self._msg
+
+        async def commit(self):
+            self.commits += 1
+            stop.set()  # ← the fix: stop the loop after one iteration
+
+    event = make_event()
+    msg = SimpleNamespace(topic="checks", offset=0, value=event.to_bytes())
+    consumer = OneShotConsumer(msg)
+
+    with caplog.at_level(logging.CRITICAL, logger="lettuce.writer.app"):
+        await consume(consumer, ConflictStore(), stop)
+
+    assert any("target config conflict" in r.message for r in caplog.records)
     assert consumer.commits == 1
